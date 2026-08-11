@@ -5,6 +5,7 @@ local services = script.Parent.Services
 
 local DataService = require(services.DataService)
 local QuestService = require(services.QuestService)
+local RewardService = require(services.RewardService)
 local DialogueCatalog = require(ReplicatedStorage.Shared.DialogueCatalog)
 local RateLimiter = require(ReplicatedStorage.Shared.Net.RateLimiter)
 local RemoteValidator = require(ReplicatedStorage.Shared.Net.RemoteValidator)
@@ -17,7 +18,7 @@ local requestDialogue = Instance.new("RemoteFunction")
 requestDialogue.Name = "RequestDialogue"
 requestDialogue.Parent = remotesFolder
 
-local chooseResponse = Instance.new("RemoteEvent")
+local chooseResponse = Instance.new("RemoteFunction")
 chooseResponse.Name = "ChooseResponse"
 chooseResponse.Parent = remotesFolder
 
@@ -27,11 +28,15 @@ questStateUpdated.Parent = remotesFolder
 
 local dialogueLimiter = RateLimiter.new(12, 10)
 
-QuestService:Init(DataService)
+RewardService:Init(DataService)
+QuestService:Init({
+	DataService = DataService,
+	RewardService = RewardService,
+})
 DataService:StartAutosave(Players)
 
 local function publishQuestState(player: Player)
-	questStateUpdated:FireClient(player, QuestService:GetQuestState(player))
+	questStateUpdated:FireClient(player, QuestService:GetSnapshot(player))
 end
 
 Players.PlayerAdded:Connect(function(player)
@@ -59,13 +64,16 @@ requestDialogue.OnServerInvoke = function(player, npcId)
 		Name = dialogue.Name,
 		NodeId = dialogue.Root,
 		Node = DialogueCatalog.GetNode(npcId, dialogue.Root),
-		QuestState = QuestService:GetQuestState(player),
+		QuestState = QuestService:GetSnapshot(player),
 	}
 end
 
-chooseResponse.OnServerEvent:Connect(function(player, payload)
+chooseResponse.OnServerInvoke = function(player, payload)
 	if not dialogueLimiter:Check(player.UserId) then
-		return
+		return {
+			Ok = false,
+			Reason = "rate limited",
+		}
 	end
 
 	local ok = RemoteValidator.Validate(payload, {
@@ -75,22 +83,45 @@ chooseResponse.OnServerEvent:Connect(function(player, payload)
 	})
 
 	if not ok or payload.ResponseIndex % 1 ~= 0 then
-		return
+		return {
+			Ok = false,
+			Reason = "invalid payload",
+		}
 	end
 
 	local node = DialogueCatalog.GetNode(payload.NpcId, payload.NodeId)
 	if node == nil then
-		return
+		return {
+			Ok = false,
+			Reason = "unknown dialogue node",
+		}
 	end
 
 	local response = node.Responses[payload.ResponseIndex]
 	if response == nil then
-		return
+		return {
+			Ok = false,
+			Reason = "unknown response",
+		}
 	end
 
 	if response.Action and response.Action.Type == "StartQuest" then
-		QuestService:StartQuest(player, response.Action.QuestId)
+		local started, reason = QuestService:StartQuest(player, response.Action.QuestId)
 		publishQuestState(player)
+		return {
+			Ok = started,
+			Reason = reason,
+			Next = response.Next,
+		}
 	end
-end)
 
+	return {
+		Ok = true,
+		Next = response.Next,
+	}
+end
+
+QuestService.QuestProgressed:Connect(publishQuestState)
+QuestService.QuestCompleted:Connect(function(player)
+	publishQuestState(player)
+end)

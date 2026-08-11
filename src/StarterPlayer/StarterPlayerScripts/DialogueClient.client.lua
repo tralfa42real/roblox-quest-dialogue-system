@@ -25,18 +25,26 @@ local function openNpcDialogue(npcId: string)
 end
 
 questStateUpdated.OnClientEvent:Connect(function(questState)
-	print("Quest state updated", questState)
+	print("Quest state updated")
+
+	for questId, quest in pairs(questState.Active) do
+		print(`Active: {quest.DisplayName}`)
+		for _, objective in ipairs(quest.Progress) do
+			print(`- {objective.Type} {objective.TargetId}: {objective.Current}/{objective.Required}`)
+		end
+	end
 end)
 
 local dialogue = openNpcDialogue("carpenter")
 
 task.delay(2, function()
 	if dialogue then
-		chooseResponse:FireServer({
+		local result = chooseResponse:InvokeServer({
 			NpcId = dialogue.NpcId,
 			NodeId = dialogue.NodeId,
 			ResponseIndex = 1,
 		})
+
+		print("Response result", result.Ok, result.Reason or result.Next)
 	end
 end)
-
